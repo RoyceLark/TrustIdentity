@@ -34,6 +34,13 @@ public static class ServiceCollectionExtensions
 
         // Core services
         services.AddScoped<ClientService>();
+
+        // Distributed token revocation/blacklisting store. AddDistributedMemoryCache only
+        // registers a backend if the host hasn't already configured one (e.g. Redis),
+        // so apps can opt into a real distributed cache for multi-instance deployments.
+        services.AddDistributedMemoryCache();
+        services.AddSingleton<ITokenRevocationService, TokenRevocationService>();
+
         services.AddScoped<ITokenService, TokenService>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IEmailSender, SmtpEmailSender>(); // Production Email Sender
