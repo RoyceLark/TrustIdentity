@@ -19,6 +19,8 @@ public class Token
     public DateTime ExpiresAt { get; set; }
     /// <summary>Subject ID of the user</summary>
     public string SubjectId { get; set; } = string.Empty;
+    /// <summary>Unique token identifier (JWT ID), used for revocation lookups</summary>
+    public string Jti { get; set; } = string.Empty;
     /// <summary>Client ID associated with the token</summary>
     public string ClientId { get; set; } = string.Empty;
     /// <summary>Scopes included in the token</summary>

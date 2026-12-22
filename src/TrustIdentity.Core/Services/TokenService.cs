@@ -26,19 +26,22 @@ public class TokenService : ITokenService
     private readonly int _refreshTokenLifetimeDays;
     private readonly ILogger<TokenService> _logger;
     private readonly TrustIdentityOptions _options;
+    private readonly ITokenRevocationService? _revocationService;
 
     /// <summary>
     /// Initializes a new instance of the TokenService
     /// </summary>
     public TokenService(
-        IConfiguration configuration, 
+        IConfiguration configuration,
         ILogger<TokenService> logger,
         TrustIdentityOptions options,
-        SigningCredentialStore? credentialStore = null)
+        SigningCredentialStore? credentialStore = null,
+        ITokenRevocationService? revocationService = null)
     {
         _logger = logger;
         _options = options;
         _credentialStore = credentialStore;
+        _revocationService = revocationService;
         
         _jwtSigningKey = configuration["JwtSettings:SigningKey"];
         _issuer = options.IssuerUri;
@@ -88,7 +91,8 @@ public class TokenService : ITokenService
             Scopes = scopes.ToList(),
             IssuedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddSeconds(lifetime),
-            DPoPThumbprint = dpopJkt // ✅ Set DPoP thumbprint if provided
+            DPoPThumbprint = dpopJkt, // ✅ Set DPoP thumbprint if provided
+            Jti = Guid.NewGuid().ToString()
         };
 
         return Task.FromResult(token);
@@ -114,7 +118,8 @@ public class TokenService : ITokenService
             SubjectId = user.SubjectId,
             ClientId = client.ClientId,
             IssuedAt = DateTime.UtcNow,
-            ExpiresAt = DateTime.UtcNow.AddSeconds(lifetime)
+            ExpiresAt = DateTime.UtcNow.AddSeconds(lifetime),
+            Jti = Guid.NewGuid().ToString()
         };
 
         return Task.FromResult(token);
@@ -126,11 +131,12 @@ public class TokenService : ITokenService
     public Task<string> GenerateJwtAsync(Token token)
     {
         var handler = new JwtSecurityTokenHandler();
-        
+        var jti = string.IsNullOrEmpty(token.Jti) ? Guid.NewGuid().ToString() : token.Jti;
+
         var claims = new List<Claim>
         {
             new Claim(JwtRegisteredClaimNames.Sub, token.SubjectId),
-            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            new Claim(JwtRegisteredClaimNames.Jti, jti),
             new Claim(JwtRegisteredClaimNames.Iat, new DateTimeOffset(token.IssuedAt).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64)
         };
 
@@ -175,9 +181,10 @@ public class TokenService : ITokenService
     /// <summary>
     /// Validates a JWT string
     /// </summary>
-    public Task<bool> ValidateTokenAsync(string token)
+    public async Task<bool> ValidateTokenAsync(string token)
     {
-        return Task.FromResult(ValidateTokenInternal(token).IsValid);
+        var result = await ValidateTokenInternalAsync(token);
+        return result.IsValid;
     }
 
     /// <summary>
@@ -185,10 +192,10 @@ public class TokenService : ITokenService
     /// </summary>
     public Task<TokenValidationResultDetailed> ValidateTokenDetailedAsync(string token)
     {
-        return Task.FromResult(ValidateTokenInternal(token));
+        return ValidateTokenInternalAsync(token);
     }
 
-    private TokenValidationResultDetailed ValidateTokenInternal(string token)
+    private async Task<TokenValidationResultDetailed> ValidateTokenInternalAsync(string token)
     {
         try
         {
@@ -217,10 +224,25 @@ public class TokenService : ITokenService
             };
 
             var principal = handler.ValidateToken(token, validationParameters, out _);
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = true, 
-                Principal = principal 
+
+            if (_revocationService != null)
+            {
+                var jti = principal.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
+                if (!string.IsNullOrEmpty(jti) && await _revocationService.IsRevokedAsync(jti))
+                {
+                    _logger.LogWarning("Token validation failed: token has been revoked. Jti: {Jti}", jti);
+                    return new TokenValidationResultDetailed
+                    {
+                        IsValid = false,
+                        Error = "Token has been revoked"
+                    };
+                }
+            }
+
+            return new TokenValidationResultDetailed
+            {
+                IsValid = true,
+                Principal = principal
             };
         }
         catch (Exception ex)
