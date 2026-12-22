@@ -190,10 +190,12 @@ public class TokenService : ITokenService
 
     private TokenValidationResultDetailed ValidateTokenInternal(string token)
     {
+        var policy = _options.TokenValidation ?? new TokenValidationPolicy();
+
         try
         {
             var handler = new JwtSecurityTokenHandler();
-            
+
             SecurityKey key;
             if (_credentialStore != null)
             {
@@ -204,33 +206,53 @@ public class TokenService : ITokenService
                 key = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
             }
 
+            var validIssuers = policy.ValidIssuers.Count > 0 ? policy.ValidIssuers : new List<string> { _issuer };
+            var validAudiences = policy.ValidAudiences.Count > 0 ? policy.ValidAudiences : new List<string> { _issuer };
+
             var validationParameters = new TokenValidationParameters
             {
                 ValidateIssuer = true,
                 ValidateAudience = true, // ✅ SECURITY ENHANCEMENT: Validate audience to prevent token misuse
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
-                ValidIssuer = _issuer,
-                ValidAudience = _issuer, // Accept tokens issued for this server
+                RequireExpirationTime = policy.RequireExpirationTime,
+                ValidIssuers = validIssuers,
+                ValidAudiences = validAudiences,
                 IssuerSigningKey = key,
-                ClockSkew = TimeSpan.FromMinutes(5)
+                // Restrict accepted signing algorithms to prevent algorithm-confusion attacks (e.g. "none")
+                ValidAlgorithms = policy.ValidAlgorithms,
+                ClockSkew = TimeSpan.FromSeconds(policy.ClockSkewSeconds)
             };
 
             var principal = handler.ValidateToken(token, validationParameters, out _);
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = true, 
-                Principal = principal 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = true,
+                Principal = principal
             };
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Token validation failed");
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = false, 
-                Error = ex.Message 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = false,
+                Error = ex.Message,
+                ErrorCode = MapErrorCode(ex)
             };
         }
     }
+
+    private static TokenValidationErrorCode MapErrorCode(Exception ex) => ex switch
+    {
+        SecurityTokenExpiredException => TokenValidationErrorCode.Expired,
+        SecurityTokenNotYetValidException => TokenValidationErrorCode.NotYetValid,
+        SecurityTokenInvalidSignatureException => TokenValidationErrorCode.InvalidSignature,
+        SecurityTokenInvalidAlgorithmException => TokenValidationErrorCode.UnsupportedAlgorithm,
+        SecurityTokenInvalidIssuerException => TokenValidationErrorCode.InvalidIssuer,
+        SecurityTokenInvalidAudienceException => TokenValidationErrorCode.InvalidAudience,
+        ArgumentException => TokenValidationErrorCode.Malformed,
+        FormatException => TokenValidationErrorCode.Malformed,
+        _ => TokenValidationErrorCode.Unknown
+    };
 }
