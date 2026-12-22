@@ -42,6 +42,8 @@ public class TrustIdentityOptions
     public CspOptions Csp { get; set; } = new();
     /// <summary>Validation-related options</summary>
     public ValidationOptions Validation { get; set; } = new();
+    /// <summary>Configurable JWT validation policy (issuers, audiences, algorithms, clock skew)</summary>
+    public TokenValidationPolicy TokenValidation { get; set; } = new();
     /// <summary>Device flow-related options</summary>
     public DeviceFlowOptions DeviceFlow { get; set; } = new();
     /// <summary>Mutual TLS-related options</summary>
@@ -188,6 +190,23 @@ public class ValidationOptions
 {
     /// <summary>Whether to validate the issuer name</summary>
     public bool ValidateIssuerName { get; set; } = true;
+}
+
+/// <summary>
+/// Configurable policy for JWT validation (issuers, audiences, algorithms, clock skew)
+/// </summary>
+public class TokenValidationPolicy
+{
+    /// <summary>The set of issuers that are considered valid. Empty means "use the configured IssuerUri".</summary>
+    public List<string> ValidIssuers { get; set; } = new();
+    /// <summary>The set of audiences that are considered valid. Empty means "use the configured IssuerUri".</summary>
+    public List<string> ValidAudiences { get; set; } = new();
+    /// <summary>The set of signing algorithms that are accepted (e.g. HS256, RS256). Used to prevent algorithm-confusion attacks.</summary>
+    public List<string> ValidAlgorithms { get; set; } = new() { "HS256", "RS256" };
+    /// <summary>Allowed clock skew, in seconds, when validating lifetime claims</summary>
+    public int ClockSkewSeconds { get; set; } = 300;
+    /// <summary>Whether to require an expiration claim on tokens</summary>
+    public bool RequireExpirationTime { get; set; } = true;
 }
 
 /// <summary>
