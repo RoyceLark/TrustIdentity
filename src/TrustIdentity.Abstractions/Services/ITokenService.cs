@@ -47,12 +47,39 @@ public interface ITokenService
 }
 
 /// <summary>
+/// Structured error codes for JWT validation failures
+/// </summary>
+public enum TokenValidationErrorCode
+{
+    /// <summary>No error; the token is valid</summary>
+    None,
+    /// <summary>The token could not be parsed (malformed or tampered structure)</summary>
+    Malformed,
+    /// <summary>The token's signature could not be verified</summary>
+    InvalidSignature,
+    /// <summary>The token has expired</summary>
+    Expired,
+    /// <summary>The token is not yet valid (used before its not-before claim)</summary>
+    NotYetValid,
+    /// <summary>The token's issuer is not trusted</summary>
+    InvalidIssuer,
+    /// <summary>The token's audience is not trusted</summary>
+    InvalidAudience,
+    /// <summary>The token's signing algorithm is not permitted by policy</summary>
+    InvalidAlgorithm,
+    /// <summary>An unexpected error occurred while validating the token</summary>
+    Unknown
+}
+
+/// <summary>
 /// Result of token validation with details
 /// </summary>
 public class TokenValidationResultDetailed
 {
     /// <summary>Whether the token is valid</summary>
     public bool IsValid { get; set; }
+    /// <summary>Structured error code describing why validation failed</summary>
+    public TokenValidationErrorCode ErrorCode { get; set; } = TokenValidationErrorCode.None;
     /// <summary>Error message if invalid</summary>
     public string? Error { get; set; }
     /// <summary>The claims if valid</summary>

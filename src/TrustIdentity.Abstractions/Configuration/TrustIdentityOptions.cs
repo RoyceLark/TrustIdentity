@@ -42,6 +42,8 @@ public class TrustIdentityOptions
     public CspOptions Csp { get; set; } = new();
     /// <summary>Validation-related options</summary>
     public ValidationOptions Validation { get; set; } = new();
+    /// <summary>JWT validation policy (issuers, audiences, algorithms, clock skew)</summary>
+    public JwtValidationOptions JwtValidation { get; set; } = new();
     /// <summary>Device flow-related options</summary>
     public DeviceFlowOptions DeviceFlow { get; set; } = new();
     /// <summary>Mutual TLS-related options</summary>
@@ -188,6 +190,23 @@ public class ValidationOptions
 {
     /// <summary>Whether to validate the issuer name</summary>
     public bool ValidateIssuerName { get; set; } = true;
+}
+
+/// <summary>
+/// Configurable policy for JWT validation (signature, issuer, audience, lifetime, algorithms)
+/// </summary>
+public class JwtValidationOptions
+{
+    /// <summary>Issuers accepted when validating tokens. Defaults to the server's own issuer when empty.</summary>
+    public List<string> ValidIssuers { get; set; } = new();
+    /// <summary>Audiences accepted when validating tokens. Defaults to the server's own issuer when empty.</summary>
+    public List<string> ValidAudiences { get; set; } = new();
+    /// <summary>Signing algorithms accepted when validating tokens</summary>
+    public List<string> AllowedSigningAlgorithms { get; set; } = new() { "HS256", "RS256" };
+    /// <summary>Allowed clock skew, in seconds, when validating expiration/not-before claims</summary>
+    public int ClockSkewSeconds { get; set; } = 300;
+    /// <summary>Whether tokens without an expiration claim are rejected</summary>
+    public bool RequireExpirationTime { get; set; } = true;
 }
 
 /// <summary>
