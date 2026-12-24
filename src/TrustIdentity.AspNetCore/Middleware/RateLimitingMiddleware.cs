@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,11 +21,16 @@ public class RateLimitingMiddleware
     private readonly ILogger<RateLimitingMiddleware> _logger;
     private readonly RateLimitingOptions _options;
     private readonly IDistributedCache? _cache;
-    
+
     // In-memory storage for rate limiting (fallback)
     private static readonly ConcurrentDictionary<string, ClientRateLimit> _memoryLimits = new();
     private static readonly Timer _cleanupTimer;
-    
+
+    // Metrics for monitoring rate-limiting behavior
+    public static readonly Meter Meter = new("TrustIdentity.RateLimiting");
+    private static readonly Counter<long> _allowedCounter = Meter.CreateCounter<long>("ratelimit.requests.allowed");
+    private static readonly Counter<long> _blockedCounter = Meter.CreateCounter<long>("ratelimit.requests.blocked");
+
     static RateLimitingMiddleware()
     {
         // Cleanup expired entries every 5 minutes (for in-memory fallback)
@@ -68,14 +75,14 @@ public class RateLimitingMiddleware
         var clientId = GetClientIdentifier(context);
         var endpoint = GetEndpointIdentifier(context);
         
-        // Use endpoint-specific limit
-        var permitLimit = _options.GetEndpointLimit(endpoint);
+        // Use the client-specific limit when configured, otherwise fall back to the endpoint limit
+        var permitLimit = _options.GetEffectiveLimit(clientId, endpoint);
         var window = _options.Window;
 
         bool isRateLimited = false;
         int remaining = 0;
         long resetTime = 0;
-        
+
         if (_cache != null)
         {
             // Distributed Rate Limiting
@@ -85,6 +92,20 @@ public class RateLimitingMiddleware
         {
             // In-Memory Rate Limiting
             (isRateLimited, remaining, resetTime) = CheckMemoryLimit(clientId, endpoint, permitLimit, window);
+        }
+
+        var metricTags = new TagList
+        {
+            { "endpoint", endpoint }
+        };
+
+        if (isRateLimited)
+        {
+            _blockedCounter.Add(1, metricTags);
+        }
+        else
+        {
+            _allowedCounter.Add(1, metricTags);
         }
 
         // Add rate limit headers
@@ -284,6 +305,11 @@ public class RateLimitingOptions
     };
 
     /// <summary>
+    /// Per-client rate limits (overrides the endpoint/default limit for a specific client identifier)
+    /// </summary>
+    public Dictionary<string, int> ClientLimits { get; set; } = new();
+
+    /// <summary>
     /// Gets the rate limit for a specific endpoint
     /// </summary>
     /// <param name="endpoint">The endpoint path</param>
@@ -291,6 +317,18 @@ public class RateLimitingOptions
     public int GetEndpointLimit(string endpoint)
     {
         return EndpointLimits.TryGetValue(endpoint, out var limit) ? limit : PermitLimit;
+    }
+
+    /// <summary>
+    /// Gets the effective rate limit for a client on a given endpoint.
+    /// A client-specific limit takes precedence over the endpoint/default limit.
+    /// </summary>
+    /// <param name="clientId">The client identifier</param>
+    /// <param name="endpoint">The endpoint path</param>
+    /// <returns>The rate limit to apply</returns>
+    public int GetEffectiveLimit(string clientId, string endpoint)
+    {
+        return ClientLimits.TryGetValue(clientId, out var clientLimit) ? clientLimit : GetEndpointLimit(endpoint);
     }
 }
 
