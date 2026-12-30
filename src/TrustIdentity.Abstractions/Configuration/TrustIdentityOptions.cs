@@ -188,6 +188,16 @@ public class ValidationOptions
 {
     /// <summary>Whether to validate the issuer name</summary>
     public bool ValidateIssuerName { get; set; } = true;
+    /// <summary>The issuers accepted when validating a token. When empty, the server's own IssuerUri is used.</summary>
+    public List<string> ValidIssuers { get; set; } = new();
+    /// <summary>The audiences accepted when validating a token. When empty, the server's own IssuerUri is used.</summary>
+    public List<string> ValidAudiences { get; set; } = new();
+    /// <summary>The JWT signing algorithms accepted when validating a token (e.g. "HS256", "RS256"). When empty, HS256 and RS256 are accepted.</summary>
+    public List<string> AllowedSigningAlgorithms { get; set; } = new();
+    /// <summary>The clock skew, in seconds, tolerated when validating expiration and not-before claims</summary>
+    public int ClockSkewSeconds { get; set; } = 300;
+    /// <summary>Whether a token must have an expiration claim to be considered valid</summary>
+    public bool RequireExpirationTime { get; set; } = true;
 }
 
 /// <summary>
