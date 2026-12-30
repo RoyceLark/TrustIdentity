@@ -134,6 +134,17 @@ public static class TrustIdentityEndpoints
         // JWKS endpoint
         endpoints.MapGet("/.well-known/jwks", async context =>
         {
+            var options = context.RequestServices.GetRequiredService<TrustIdentityOptions>();
+            var keyManagementService = context.RequestServices.GetService<TrustIdentity.Abstractions.Services.IKeyManagementService>();
+
+            if (options.KeyManagement.Enabled && keyManagementService != null)
+            {
+                var jwks = await keyManagementService.GetJwksAsync();
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsync(jwks);
+                return;
+            }
+
             var credentialStore = context.RequestServices.GetService<SigningCredentialStore>();
             if (credentialStore != null)
             {

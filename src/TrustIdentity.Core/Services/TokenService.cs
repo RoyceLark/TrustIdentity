@@ -21,31 +21,44 @@ public class TokenService : ITokenService
 {
     private readonly string? _jwtSigningKey;
     private readonly SigningCredentialStore? _credentialStore;
+    private readonly IKeyManagementService? _keyManagementService;
     private readonly string _issuer;
     private readonly int _accessTokenLifetimeHours;
     private readonly int _refreshTokenLifetimeDays;
     private readonly ILogger<TokenService> _logger;
     private readonly TrustIdentityOptions _options;
 
+    private bool UseKeyManagement => _options.KeyManagement.Enabled && _keyManagementService != null;
+
     /// <summary>
     /// Initializes a new instance of the TokenService
     /// </summary>
     public TokenService(
-        IConfiguration configuration, 
+        IConfiguration configuration,
         ILogger<TokenService> logger,
         TrustIdentityOptions options,
-        SigningCredentialStore? credentialStore = null)
+        SigningCredentialStore? credentialStore = null,
+        IKeyManagementService? keyManagementService = null)
     {
         _logger = logger;
         _options = options;
         _credentialStore = credentialStore;
-        
+        _keyManagementService = keyManagementService;
+
         _jwtSigningKey = configuration["JwtSettings:SigningKey"];
         _issuer = options.IssuerUri;
         _accessTokenLifetimeHours = options.Authentication.AccessTokenLifetime / 3600;
         _refreshTokenLifetimeDays = options.Authentication.RefreshTokenLifetime / 86400;
 
-        if (_credentialStore == null)
+        if (_options.KeyManagement.Enabled)
+        {
+            if (_keyManagementService == null)
+            {
+                throw new InvalidOperationException(
+                    "TrustIdentityOptions.KeyManagement.Enabled is true but no IKeyManagementService was provided.");
+            }
+        }
+        else if (_credentialStore == null)
         {
             if (string.IsNullOrEmpty(_jwtSigningKey))
             {
@@ -60,8 +73,8 @@ public class TokenService : ITokenService
             }
         }
 
-        _logger.LogInformation("TokenService initialized with issuer: {Issuer}. Using {SigningMode} signing.", 
-            _issuer, _credentialStore != null ? "Asymmetric (Certificate)" : "Symmetric (HMAC)");
+        _logger.LogInformation("TokenService initialized with issuer: {Issuer}. Using {SigningMode} signing.",
+            _issuer, UseKeyManagement ? "Managed Rotating Keys (RSA)" : _credentialStore != null ? "Asymmetric (Certificate)" : "Symmetric (HMAC)");
     }
 
     /// <summary>
@@ -123,7 +136,7 @@ public class TokenService : ITokenService
     /// <summary>
     /// Generates a signed JWT string from a token model
     /// </summary>
-    public Task<string> GenerateJwtAsync(Token token)
+    public async Task<string> GenerateJwtAsync(Token token)
     {
         var handler = new JwtSecurityTokenHandler();
         
@@ -149,7 +162,13 @@ public class TokenService : ITokenService
         }
 
         SigningCredentials credentials;
-        if (_credentialStore != null)
+        if (UseKeyManagement)
+        {
+            var signingKey = await _keyManagementService!.GetCurrentSigningKeyAsync();
+            var key = new RsaSecurityKey(signingKey.RsaKey) { KeyId = signingKey.KeyId };
+            credentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256);
+        }
+        else if (_credentialStore != null)
         {
             var key = new X509SecurityKey(_credentialStore.Certificate);
             credentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256);
@@ -169,40 +188,30 @@ public class TokenService : ITokenService
             signingCredentials: credentials
         );
 
-        return Task.FromResult(handler.WriteToken(jwtToken));
+        return handler.WriteToken(jwtToken);
     }
 
     /// <summary>
     /// Validates a JWT string
     /// </summary>
-    public Task<bool> ValidateTokenAsync(string token)
+    public async Task<bool> ValidateTokenAsync(string token)
     {
-        return Task.FromResult(ValidateTokenInternal(token).IsValid);
+        return (await ValidateTokenInternalAsync(token)).IsValid;
     }
 
     /// <summary>
     /// Validates a token and returns its claims
     /// </summary>
-    public Task<TokenValidationResultDetailed> ValidateTokenDetailedAsync(string token)
+    public async Task<TokenValidationResultDetailed> ValidateTokenDetailedAsync(string token)
     {
-        return Task.FromResult(ValidateTokenInternal(token));
+        return await ValidateTokenInternalAsync(token);
     }
 
-    private TokenValidationResultDetailed ValidateTokenInternal(string token)
+    private async Task<TokenValidationResultDetailed> ValidateTokenInternalAsync(string token)
     {
         try
         {
             var handler = new JwtSecurityTokenHandler();
-            
-            SecurityKey key;
-            if (_credentialStore != null)
-            {
-                key = new X509SecurityKey(_credentialStore.Certificate);
-            }
-            else
-            {
-                key = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
-            }
 
             var validationParameters = new TokenValidationParameters
             {
@@ -212,9 +221,24 @@ public class TokenService : ITokenService
                 ValidateIssuerSigningKey = true,
                 ValidIssuer = _issuer,
                 ValidAudience = _issuer, // Accept tokens issued for this server
-                IssuerSigningKey = key,
                 ClockSkew = TimeSpan.FromMinutes(5)
             };
+
+            if (UseKeyManagement)
+            {
+                // Validate against every key still inside its configured rollover period,
+                // so a token signed by a just-rotated-out key still verifies.
+                var validKeys = await _keyManagementService!.GetAllValidKeysAsync();
+                validationParameters.IssuerSigningKeys = validKeys.Select(k => (SecurityKey)new RsaSecurityKey(k.RsaKey) { KeyId = k.KeyId });
+            }
+            else if (_credentialStore != null)
+            {
+                validationParameters.IssuerSigningKey = new X509SecurityKey(_credentialStore.Certificate);
+            }
+            else
+            {
+                validationParameters.IssuerSigningKey = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
+            }
 
             var principal = handler.ValidateToken(token, validationParameters, out _);
             return new TokenValidationResultDetailed 
