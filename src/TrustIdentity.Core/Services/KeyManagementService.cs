@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.Tokens;
+using TrustIdentity.Abstractions.Configuration;
 using TrustIdentity.Abstractions.Services;
 
 namespace TrustIdentity.Core.Services;
@@ -17,16 +19,18 @@ public class KeyManagementService : IKeyManagementService
     private readonly ILogger<KeyManagementService> _logger;
     private readonly List<SigningKey> _keys = new();
     private readonly object _lock = new();
-    private readonly int _keyRotationDays = 90; // Rotate every 90 days
-    private readonly int _keyRetentionDays = 180; // Keep old keys for 180 days
+    private readonly int _keyRotationDays; // Rotate after this many days of being active
+    private readonly int _keyRetentionDays; // Keep old keys valid for this many days after rotation (rollover)
 
     /// <summary>
     /// Initializes a new instance of KeyManagementService
     /// </summary>
-    public KeyManagementService(ILogger<KeyManagementService> logger)
+    public KeyManagementService(ILogger<KeyManagementService> logger, TrustIdentityOptions options)
     {
         _logger = logger;
-        
+        _keyRotationDays = options.KeyManagement.RotationIntervalDays;
+        _keyRetentionDays = options.KeyManagement.RolloverPeriodDays;
+
         // Initialize with a key if none exist
         if (!_keys.Any())
         {
@@ -59,7 +63,7 @@ public class KeyManagementService : IKeyManagementService
         lock (_lock)
         {
             var activeKey = _keys.FirstOrDefault(k => k.IsActive && k.ActiveFrom <= DateTime.UtcNow && k.ExpiresAt > DateTime.UtcNow);
-            
+
             if (activeKey == null)
             {
                 // No active key, create one
@@ -67,7 +71,13 @@ public class KeyManagementService : IKeyManagementService
                 _keys.Add(activeKey);
                 _logger.LogWarning("No active key found, generated new key {KeyId}", activeKey.KeyId);
             }
-            
+            else if ((DateTime.UtcNow - activeKey.CreatedAt).TotalDays >= _keyRotationDays)
+            {
+                // Automated rotation: the active key has reached its configured rotation interval
+                _logger.LogInformation("Key {KeyId} reached rotation interval of {RotationDays} days, rotating automatically", activeKey.KeyId, _keyRotationDays);
+                activeKey = RotateKeyInternal();
+            }
+
             return Task.FromResult(activeKey);
         }
     }
@@ -91,25 +101,36 @@ public class KeyManagementService : IKeyManagementService
     {
         lock (_lock)
         {
-            // Mark current active key as inactive
-            var currentKey = _keys.FirstOrDefault(k => k.IsActive);
-            if (currentKey != null)
-            {
-                currentKey.IsActive = false;
-                _logger.LogInformation("Deactivated key {KeyId}", currentKey.KeyId);
-            }
-
-            // Generate new key
-            var newKey = GenerateNewKey();
-            _keys.Add(newKey);
-            
-            _logger.LogInformation("Rotated to new key {KeyId}", newKey.KeyId);
-
-            // Clean up expired keys
-            CleanupExpiredKeys();
+            RotateKeyInternal();
         }
-        
+
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Deactivates the current key, generates and activates a new one, and cleans up expired keys.
+    /// Must be called while holding <see cref="_lock"/>.
+    /// </summary>
+    private SigningKey RotateKeyInternal()
+    {
+        // Mark current active key as inactive
+        var currentKey = _keys.FirstOrDefault(k => k.IsActive);
+        if (currentKey != null)
+        {
+            currentKey.IsActive = false;
+            _logger.LogInformation("Deactivated key {KeyId}", currentKey.KeyId);
+        }
+
+        // Generate new key
+        var newKey = GenerateNewKey();
+        _keys.Add(newKey);
+
+        _logger.LogInformation("Rotated to new key {KeyId}", newKey.KeyId);
+
+        // Clean up expired keys
+        CleanupExpiredKeys();
+
+        return newKey;
     }
 
     /// <summary>
@@ -128,8 +149,8 @@ public class KeyManagementService : IKeyManagementService
                     use = "sig",
                     kid = k.KeyId,
                     alg = k.Algorithm,
-                    n = k.RsaKey != null ? Convert.ToBase64String(k.RsaKey.ExportParameters(false).Modulus!) : null,
-                    e = k.RsaKey != null ? Convert.ToBase64String(k.RsaKey.ExportParameters(false).Exponent!) : null
+                    n = k.RsaKey != null ? Base64UrlEncoder.Encode(k.RsaKey.ExportParameters(false).Modulus!) : null,
+                    e = k.RsaKey != null ? Base64UrlEncoder.Encode(k.RsaKey.ExportParameters(false).Exponent!) : null
                 }).ToArray()
             };
 
