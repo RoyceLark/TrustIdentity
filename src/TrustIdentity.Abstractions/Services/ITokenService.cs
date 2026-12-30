@@ -55,6 +55,33 @@ public class TokenValidationResultDetailed
     public bool IsValid { get; set; }
     /// <summary>Error message if invalid</summary>
     public string? Error { get; set; }
+    /// <summary>Structured error code describing why validation failed; None when IsValid is true</summary>
+    public TokenValidationErrorCode ErrorCode { get; set; } = TokenValidationErrorCode.None;
     /// <summary>The claims if valid</summary>
     public System.Security.Claims.ClaimsPrincipal? Principal { get; set; }
+}
+
+/// <summary>
+/// Structured reason codes for JWT validation failures
+/// </summary>
+public enum TokenValidationErrorCode
+{
+    /// <summary>No error; the token is valid</summary>
+    None,
+    /// <summary>The token could not be parsed (malformed or tampered)</summary>
+    Malformed,
+    /// <summary>The token's signature did not validate against the trusted signing key</summary>
+    InvalidSignature,
+    /// <summary>The token's signing algorithm is not in the configured allow-list</summary>
+    InvalidAlgorithm,
+    /// <summary>The token's issuer is not trusted</summary>
+    InvalidIssuer,
+    /// <summary>The token's audience does not match any configured valid audience</summary>
+    InvalidAudience,
+    /// <summary>The token has expired</summary>
+    Expired,
+    /// <summary>The token is not yet valid (used before its "nbf" claim)</summary>
+    NotYetValid,
+    /// <summary>An unexpected error occurred during validation</summary>
+    Unknown
 }

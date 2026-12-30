@@ -190,10 +190,39 @@ public class TokenService : ITokenService
 
     private TokenValidationResultDetailed ValidateTokenInternal(string token)
     {
+        var policy = _options.Validation;
+        var handler = new JwtSecurityTokenHandler();
+
+        if (!handler.CanReadToken(token))
+        {
+            return new TokenValidationResultDetailed
+            {
+                IsValid = false,
+                Error = "The token is malformed and could not be parsed.",
+                ErrorCode = TokenValidationErrorCode.Malformed
+            };
+        }
+
         try
         {
-            var handler = new JwtSecurityTokenHandler();
-            
+            // ✅ SECURITY: Check the signing algorithm up-front against the configured allow-list
+            // (rather than relying solely on the underlying library, whose symmetric-key signature
+            // validation can surface a disallowed algorithm as a generic signature failure instead
+            // of an algorithm-specific one). "none" is always rejected regardless of configuration.
+            var unvalidatedToken = handler.ReadJwtToken(token);
+            var algorithm = unvalidatedToken.Header.Alg;
+            if (string.IsNullOrEmpty(algorithm) ||
+                string.Equals(algorithm, "none", StringComparison.OrdinalIgnoreCase) ||
+                !policy.AllowedSigningAlgorithms.Contains(algorithm, StringComparer.OrdinalIgnoreCase))
+            {
+                return new TokenValidationResultDetailed
+                {
+                    IsValid = false,
+                    Error = $"Signing algorithm '{algorithm}' is not permitted by the configured validation policy.",
+                    ErrorCode = TokenValidationErrorCode.InvalidAlgorithm
+                };
+            }
+
             SecurityKey key;
             if (_credentialStore != null)
             {
@@ -204,33 +233,53 @@ public class TokenService : ITokenService
                 key = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
             }
 
+            var validIssuers = policy.ValidIssuers.Count > 0 ? policy.ValidIssuers : new List<string> { _issuer };
+            var validAudiences = policy.ValidAudiences.Count > 0 ? policy.ValidAudiences : new List<string> { _issuer };
+
             var validationParameters = new TokenValidationParameters
             {
                 ValidateIssuer = true,
                 ValidateAudience = true, // ✅ SECURITY ENHANCEMENT: Validate audience to prevent token misuse
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
-                ValidIssuer = _issuer,
-                ValidAudience = _issuer, // Accept tokens issued for this server
+                RequireExpirationTime = policy.RequireExpirationTime,
+                ValidIssuers = validIssuers,
+                ValidAudiences = validAudiences,
                 IssuerSigningKey = key,
-                ClockSkew = TimeSpan.FromMinutes(5)
+                ValidAlgorithms = policy.AllowedSigningAlgorithms,
+                ClockSkew = TimeSpan.FromSeconds(policy.ClockSkewSeconds)
             };
 
             var principal = handler.ValidateToken(token, validationParameters, out _);
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = true, 
-                Principal = principal 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = true,
+                Principal = principal
             };
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Token validation failed");
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = false, 
-                Error = ex.Message 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = false,
+                Error = ex.Message,
+                ErrorCode = MapToErrorCode(ex)
             };
         }
     }
+
+    private static TokenValidationErrorCode MapToErrorCode(Exception ex) => ex switch
+    {
+        SecurityTokenExpiredException => TokenValidationErrorCode.Expired,
+        SecurityTokenNoExpirationException => TokenValidationErrorCode.Expired,
+        SecurityTokenNotYetValidException => TokenValidationErrorCode.NotYetValid,
+        SecurityTokenInvalidIssuerException => TokenValidationErrorCode.InvalidIssuer,
+        SecurityTokenInvalidAudienceException => TokenValidationErrorCode.InvalidAudience,
+        SecurityTokenInvalidAlgorithmException => TokenValidationErrorCode.InvalidAlgorithm,
+        SecurityTokenInvalidSignatureException => TokenValidationErrorCode.InvalidSignature,
+        SecurityTokenMalformedException => TokenValidationErrorCode.Malformed,
+        ArgumentException => TokenValidationErrorCode.Malformed,
+        _ => TokenValidationErrorCode.Unknown
+    };
 }
