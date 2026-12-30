@@ -40,7 +40,7 @@ public static class TrustIdentityEndpoints
                 registration_endpoint = $"{issuer}/connect/register",
                 
                 scopes_supported = new[] { "openid", "profile", "email", "offline_access" },
-                id_token_signing_alg_values_supported = context.RequestServices.GetService<SigningCredentialStore>() != null ? new[] { "RS256" } : new[] { "HS256" },
+                id_token_signing_alg_values_supported = options.KeyManagement.Enabled || context.RequestServices.GetService<SigningCredentialStore>() != null ? new[] { "RS256" } : new[] { "HS256" },
                 response_types_supported = new[] { "code", "token", "id_token" },
                 grant_types_supported = new[] { "authorization_code", "client_credentials", "password", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code", "urn:openid:params:grant-type:ciba" },
                 subject_types_supported = new[] { "public" },
@@ -134,6 +134,16 @@ public static class TrustIdentityEndpoints
         // JWKS endpoint
         endpoints.MapGet("/.well-known/jwks", async context =>
         {
+            var options = context.RequestServices.GetRequiredService<TrustIdentityOptions>();
+            if (options.KeyManagement.Enabled)
+            {
+                var keyManagementService = context.RequestServices.GetRequiredService<TrustIdentity.Abstractions.Services.IKeyManagementService>();
+                var jwks = await keyManagementService.GetJwksAsync();
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsync(jwks);
+                return;
+            }
+
             var credentialStore = context.RequestServices.GetService<SigningCredentialStore>();
             if (credentialStore != null)
             {

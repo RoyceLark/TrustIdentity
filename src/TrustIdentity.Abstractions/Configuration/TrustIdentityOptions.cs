@@ -48,6 +48,8 @@ public class TrustIdentityOptions
     public MutualTlsOptions MutualTls { get; set; } = new();
     /// <summary>DPoP-related options</summary>
     public DPoPOptions DPoP { get; set; } = new();
+    /// <summary>Signing key lifecycle and rotation options</summary>
+    public KeyManagementOptions KeyManagement { get; set; } = new();
 }
 
 /// <summary>
@@ -219,6 +221,19 @@ public class DPoPOptions
 {
     /// <summary>Whether DPoP is enabled</summary>
     public bool Enabled { get; set; } = false;
+}
+
+/// <summary>
+/// Options for automated signing-key lifecycle management and rotation
+/// </summary>
+public class KeyManagementOptions
+{
+    /// <summary>Whether token signing/validation uses the rotating key manager instead of a static key or certificate</summary>
+    public bool Enabled { get; set; } = false;
+    /// <summary>How long a signing key stays active before it is automatically rotated (default 90 days)</summary>
+    public int KeyRotationIntervalDays { get; set; } = 90;
+    /// <summary>How long a rotated-out key remains valid for verifying previously issued tokens (default 7 days)</summary>
+    public int KeyRolloverPeriodDays { get; set; } = 7;
 }
 
 /// <summary>
