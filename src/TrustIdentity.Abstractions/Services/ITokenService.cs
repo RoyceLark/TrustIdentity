@@ -55,6 +55,31 @@ public class TokenValidationResultDetailed
     public bool IsValid { get; set; }
     /// <summary>Error message if invalid</summary>
     public string? Error { get; set; }
+    /// <summary>Structured error classification if invalid</summary>
+    public TokenValidationErrorCode? ErrorCode { get; set; }
     /// <summary>The claims if valid</summary>
     public System.Security.Claims.ClaimsPrincipal? Principal { get; set; }
+}
+
+/// <summary>
+/// Structured classification of why a token failed validation
+/// </summary>
+public enum TokenValidationErrorCode
+{
+    /// <summary>The token signature could not be verified against any trusted signing key</summary>
+    InvalidSignature,
+    /// <summary>The token has expired</summary>
+    Expired,
+    /// <summary>The token is not yet valid (its "nbf" claim is in the future)</summary>
+    NotYetValid,
+    /// <summary>The token's issuer is not in the configured allow-list</summary>
+    InvalidIssuer,
+    /// <summary>The token's audience is not in the configured allow-list</summary>
+    InvalidAudience,
+    /// <summary>The token was signed with an algorithm that is not in the configured allow-list</summary>
+    InvalidAlgorithm,
+    /// <summary>The token is malformed or could not be parsed</summary>
+    Malformed,
+    /// <summary>Validation failed for a reason not covered by the other error codes</summary>
+    Other
 }
