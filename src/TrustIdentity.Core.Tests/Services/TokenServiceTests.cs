@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
@@ -81,6 +82,71 @@ namespace TrustIdentity.Core.Tests.Services
             Assert.NotNull(jwt);
             Assert.NotEmpty(jwt);
             Assert.Contains(".", jwt); // JWT format
+        }
+
+        [Fact]
+        public async Task GenerateJwtAsync_WithKeyManagementEnabled_SignsWithActiveKeyAndKidHeader()
+        {
+            // Arrange
+            var options = new TrustIdentityOptions
+            {
+                IssuerUri = "https://test.identity",
+                KeyManagement = new KeyManagementOptions { Enabled = true }
+            };
+            var keyManagementService = new KeyManagementService(NullLogger<KeyManagementService>.Instance, options);
+            var tokenService = new TokenService(_mockConfig.Object, NullLogger<TokenService>.Instance, options, null, keyManagementService);
+
+            var token = new Token
+            {
+                Issuer = "https://test.identity",
+                Audience = "client1",
+                SubjectId = "user1",
+                IssuedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(1)
+            };
+
+            // Act
+            var jwt = await tokenService.GenerateJwtAsync(token);
+            var activeKey = await keyManagementService.GetCurrentSigningKeyAsync();
+
+            // Assert
+            var parsed = new JwtSecurityTokenHandler().ReadJwtToken(jwt);
+            Assert.Equal("RS256", parsed.Header.Alg);
+            Assert.Equal(activeKey.KeyId, parsed.Header.Kid);
+        }
+
+        [Fact]
+        public async Task ValidateTokenAsync_WithKeyManagementEnabled_AcceptsTokenSignedByRotatedOutKey_WithinRolloverPeriod()
+        {
+            // Arrange
+            var options = new TrustIdentityOptions
+            {
+                IssuerUri = "https://test.identity",
+                KeyManagement = new KeyManagementOptions { Enabled = true, KeyRolloverPeriodDays = 7 }
+            };
+            var keyManagementService = new KeyManagementService(NullLogger<KeyManagementService>.Instance, options);
+            var tokenService = new TokenService(_mockConfig.Object, NullLogger<TokenService>.Instance, options, null, keyManagementService);
+
+            var token = new Token
+            {
+                Issuer = "https://test.identity",
+                Audience = "https://test.identity",
+                SubjectId = "user1",
+                IssuedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(1)
+            };
+
+            // Sign with the key that is currently active...
+            var jwt = await tokenService.GenerateJwtAsync(token);
+
+            // ...then rotate the signing key, as would happen automatically over time.
+            await keyManagementService.RotateKeyAsync();
+
+            // Act: the token was signed by the now-deactivated key, but it is still inside the rollover period.
+            var isValid = await tokenService.ValidateTokenAsync(jwt);
+
+            // Assert
+            Assert.True(isValid);
         }
     }
 }
