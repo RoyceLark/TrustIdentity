@@ -21,31 +21,36 @@ public class TokenService : ITokenService
 {
     private readonly string? _jwtSigningKey;
     private readonly SigningCredentialStore? _credentialStore;
+    private readonly IKeyManagementService? _keyManagementService;
     private readonly string _issuer;
     private readonly int _accessTokenLifetimeHours;
     private readonly int _refreshTokenLifetimeDays;
     private readonly ILogger<TokenService> _logger;
     private readonly TrustIdentityOptions _options;
 
+    private bool UseKeyManagement => _options.KeyManagement.Enabled && _keyManagementService != null;
+
     /// <summary>
     /// Initializes a new instance of the TokenService
     /// </summary>
     public TokenService(
-        IConfiguration configuration, 
+        IConfiguration configuration,
         ILogger<TokenService> logger,
         TrustIdentityOptions options,
-        SigningCredentialStore? credentialStore = null)
+        SigningCredentialStore? credentialStore = null,
+        IKeyManagementService? keyManagementService = null)
     {
         _logger = logger;
         _options = options;
         _credentialStore = credentialStore;
-        
+        _keyManagementService = keyManagementService;
+
         _jwtSigningKey = configuration["JwtSettings:SigningKey"];
         _issuer = options.IssuerUri;
         _accessTokenLifetimeHours = options.Authentication.AccessTokenLifetime / 3600;
         _refreshTokenLifetimeDays = options.Authentication.RefreshTokenLifetime / 86400;
 
-        if (_credentialStore == null)
+        if (_credentialStore == null && !UseKeyManagement)
         {
             if (string.IsNullOrEmpty(_jwtSigningKey))
             {
@@ -60,8 +65,8 @@ public class TokenService : ITokenService
             }
         }
 
-        _logger.LogInformation("TokenService initialized with issuer: {Issuer}. Using {SigningMode} signing.", 
-            _issuer, _credentialStore != null ? "Asymmetric (Certificate)" : "Symmetric (HMAC)");
+        _logger.LogInformation("TokenService initialized with issuer: {Issuer}. Using {SigningMode} signing.",
+            _issuer, UseKeyManagement ? "Managed Keys (RSA)" : _credentialStore != null ? "Asymmetric (Certificate)" : "Symmetric (HMAC)");
     }
 
     /// <summary>
@@ -123,7 +128,7 @@ public class TokenService : ITokenService
     /// <summary>
     /// Generates a signed JWT string from a token model
     /// </summary>
-    public Task<string> GenerateJwtAsync(Token token)
+    public async Task<string> GenerateJwtAsync(Token token)
     {
         var handler = new JwtSecurityTokenHandler();
         
@@ -149,7 +154,13 @@ public class TokenService : ITokenService
         }
 
         SigningCredentials credentials;
-        if (_credentialStore != null)
+        if (UseKeyManagement)
+        {
+            var signingKey = await _keyManagementService!.GetCurrentSigningKeyAsync();
+            var key = new RsaSecurityKey(signingKey.RsaKey) { KeyId = signingKey.KeyId };
+            credentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256);
+        }
+        else if (_credentialStore != null)
         {
             var key = new X509SecurityKey(_credentialStore.Certificate);
             credentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256);
@@ -169,15 +180,16 @@ public class TokenService : ITokenService
             signingCredentials: credentials
         );
 
-        return Task.FromResult(handler.WriteToken(jwtToken));
+        return handler.WriteToken(jwtToken);
     }
 
     /// <summary>
     /// Validates a JWT string
     /// </summary>
-    public Task<bool> ValidateTokenAsync(string token)
+    public async Task<bool> ValidateTokenAsync(string token)
     {
-        return Task.FromResult(ValidateTokenInternal(token).IsValid);
+        var result = await ValidateTokenInternalAsync(token);
+        return result.IsValid;
     }
 
     /// <summary>
@@ -185,51 +197,70 @@ public class TokenService : ITokenService
     /// </summary>
     public Task<TokenValidationResultDetailed> ValidateTokenDetailedAsync(string token)
     {
-        return Task.FromResult(ValidateTokenInternal(token));
+        return ValidateTokenInternalAsync(token);
     }
 
-    private TokenValidationResultDetailed ValidateTokenInternal(string token)
+    private async Task<TokenValidationResultDetailed> ValidateTokenInternalAsync(string token)
     {
         try
         {
             var handler = new JwtSecurityTokenHandler();
-            
-            SecurityKey key;
-            if (_credentialStore != null)
+
+            TokenValidationParameters validationParameters;
+
+            if (UseKeyManagement)
             {
-                key = new X509SecurityKey(_credentialStore.Certificate);
+                var validKeys = await _keyManagementService!.GetAllValidKeysAsync();
+                var signingKeys = validKeys
+                    .Where(k => k.RsaKey != null)
+                    .Select(k => (SecurityKey)new RsaSecurityKey(k.RsaKey) { KeyId = k.KeyId })
+                    .ToList();
+
+                validationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidateAudience = true,
+                    ValidateLifetime = true,
+                    ValidateIssuerSigningKey = true,
+                    ValidIssuer = _issuer,
+                    ValidAudience = _issuer,
+                    IssuerSigningKeys = signingKeys,
+                    ClockSkew = TimeSpan.FromMinutes(5)
+                };
             }
             else
             {
-                key = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
+                SecurityKey key = _credentialStore != null
+                    ? new X509SecurityKey(_credentialStore.Certificate)
+                    : new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
+
+                validationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidateAudience = true, // ✅ SECURITY ENHANCEMENT: Validate audience to prevent token misuse
+                    ValidateLifetime = true,
+                    ValidateIssuerSigningKey = true,
+                    ValidIssuer = _issuer,
+                    ValidAudience = _issuer, // Accept tokens issued for this server
+                    IssuerSigningKey = key,
+                    ClockSkew = TimeSpan.FromMinutes(5)
+                };
             }
 
-            var validationParameters = new TokenValidationParameters
-            {
-                ValidateIssuer = true,
-                ValidateAudience = true, // ✅ SECURITY ENHANCEMENT: Validate audience to prevent token misuse
-                ValidateLifetime = true,
-                ValidateIssuerSigningKey = true,
-                ValidIssuer = _issuer,
-                ValidAudience = _issuer, // Accept tokens issued for this server
-                IssuerSigningKey = key,
-                ClockSkew = TimeSpan.FromMinutes(5)
-            };
-
             var principal = handler.ValidateToken(token, validationParameters, out _);
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = true, 
-                Principal = principal 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = true,
+                Principal = principal
             };
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Token validation failed");
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = false, 
-                Error = ex.Message 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = false,
+                Error = ex.Message
             };
         }
     }
