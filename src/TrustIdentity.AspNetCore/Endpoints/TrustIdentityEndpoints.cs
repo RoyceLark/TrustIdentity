@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using TrustIdentity.Abstractions.Configuration;
+using TrustIdentity.Abstractions.Services;
 
 namespace TrustIdentity.AspNetCore.Endpoints;
 
@@ -134,39 +137,58 @@ public static class TrustIdentityEndpoints
         // JWKS endpoint
         endpoints.MapGet("/.well-known/jwks", async context =>
         {
+            var keys = new List<object>();
+
+            var options = context.RequestServices.GetRequiredService<TrustIdentityOptions>();
+            if (options.KeyManagement.Enabled)
+            {
+                var keyManagementService = context.RequestServices.GetService<IKeyManagementService>();
+                if (keyManagementService != null)
+                {
+                    var validKeys = await keyManagementService.GetAllValidKeysAsync();
+                    foreach (var signingKey in validKeys.Where(k => k.RsaKey != null))
+                    {
+                        var parameters = signingKey.RsaKey!.ExportParameters(false);
+                        keys.Add(new
+                        {
+                            kty = "RSA",
+                            use = "sig",
+                            kid = signingKey.KeyId,
+                            alg = signingKey.Algorithm,
+                            e = Microsoft.IdentityModel.Tokens.Base64UrlEncoder.Encode(parameters.Exponent!),
+                            n = Microsoft.IdentityModel.Tokens.Base64UrlEncoder.Encode(parameters.Modulus!)
+                        });
+                    }
+                }
+            }
+
             var credentialStore = context.RequestServices.GetService<SigningCredentialStore>();
             if (credentialStore != null)
             {
                 var key = new Microsoft.IdentityModel.Tokens.X509SecurityKey(credentialStore.Certificate);
                 var jwk = Microsoft.IdentityModel.Tokens.JsonWebKeyConverter.ConvertFromSecurityKey(key);
-                
+
                 // Set metadata
                 jwk.Kid = credentialStore.Certificate.Thumbprint;
                 jwk.Use = "sig";
                 jwk.Alg = Microsoft.IdentityModel.Tokens.SecurityAlgorithms.RsaSha256;
 
-                await context.Response.WriteAsJsonAsync(new
+                keys.Add(new
                 {
-                    keys = new[] { 
-                        new {
-                            kty = jwk.Kty,
-                            use = jwk.Use,
-                            kid = jwk.Kid,
-                            alg = jwk.Alg,
-                            e = jwk.E,
-                            n = jwk.N,
-                            x5c = new[] { Convert.ToBase64String(credentialStore.Certificate.RawData) }
-                        }
-                    }
+                    kty = jwk.Kty,
+                    use = jwk.Use,
+                    kid = jwk.Kid,
+                    alg = jwk.Alg,
+                    e = jwk.E,
+                    n = jwk.N,
+                    x5c = new[] { Convert.ToBase64String(credentialStore.Certificate.RawData) }
                 });
             }
-            else
+
+            await context.Response.WriteAsJsonAsync(new
             {
-                await context.Response.WriteAsJsonAsync(new
-                {
-                    keys = new object[] { }
-                });
-            }
+                keys = keys.ToArray()
+            });
         });
     }
 }

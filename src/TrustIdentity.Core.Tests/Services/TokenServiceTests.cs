@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using TrustIdentity.Abstractions.Configuration;
 using TrustIdentity.Abstractions.Models;
+using TrustIdentity.Abstractions.Services;
 using TrustIdentity.Core.Services;
 using Xunit;
 
@@ -81,6 +84,117 @@ namespace TrustIdentity.Core.Tests.Services
             Assert.NotNull(jwt);
             Assert.NotEmpty(jwt);
             Assert.Contains(".", jwt); // JWT format
+        }
+
+        private static KeyManagementService CreateKeyManagementService(TrustIdentityOptions options)
+        {
+            var mockServiceProvider = new Mock<IServiceProvider>();
+            mockServiceProvider.Setup(p => p.GetService(typeof(IEventService))).Returns(new Mock<IEventService>().Object);
+
+            var mockScope = new Mock<IServiceScope>();
+            mockScope.Setup(s => s.ServiceProvider).Returns(mockServiceProvider.Object);
+
+            var mockScopeFactory = new Mock<IServiceScopeFactory>();
+            mockScopeFactory.Setup(f => f.CreateScope()).Returns(mockScope.Object);
+
+            return new KeyManagementService(NullLogger<KeyManagementService>.Instance, options, mockScopeFactory.Object);
+        }
+
+        [Fact]
+        public async Task GenerateJwtAsync_WhenKeyManagementEnabled_SignsWithActiveKeyIdAsKidHeader()
+        {
+            var options = new TrustIdentityOptions
+            {
+                IssuerUri = "https://test.identity",
+                Authentication = new AuthenticationOptions { AccessTokenLifetime = 3600 },
+                KeyManagement = new KeyManagementOptions { Enabled = true, RotationIntervalDays = 90, RolloverPeriodDays = 180 }
+            };
+            var keyManagementService = CreateKeyManagementService(options);
+            var tokenService = new TokenService(_mockConfig.Object, NullLogger<TokenService>.Instance, options, null, keyManagementService);
+
+            var activeKey = await keyManagementService.GetCurrentSigningKeyAsync();
+            var token = new Token
+            {
+                Issuer = options.IssuerUri,
+                Audience = "client1",
+                SubjectId = "user1",
+                ClientId = "client1",
+                Scopes = new List<string> { "api1" },
+                IssuedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(1)
+            };
+
+            var jwt = await tokenService.GenerateJwtAsync(token);
+
+            var handler = new JwtSecurityTokenHandler();
+            var parsed = handler.ReadJwtToken(jwt);
+            Assert.Equal(activeKey.KeyId, parsed.Header.Kid);
+        }
+
+        [Fact]
+        public async Task ValidateTokenAsync_WhenKeyManagementEnabled_AcceptsTokenSignedWithPreviouslyActiveKey_DuringRollover()
+        {
+            var options = new TrustIdentityOptions
+            {
+                IssuerUri = "https://test.identity",
+                Authentication = new AuthenticationOptions { AccessTokenLifetime = 3600 },
+                KeyManagement = new KeyManagementOptions { Enabled = true, RotationIntervalDays = 90, RolloverPeriodDays = 180 }
+            };
+            var keyManagementService = CreateKeyManagementService(options);
+            var tokenService = new TokenService(_mockConfig.Object, NullLogger<TokenService>.Instance, options, null, keyManagementService);
+
+            var token = new Token
+            {
+                Issuer = options.IssuerUri,
+                Audience = options.IssuerUri,
+                SubjectId = "user1",
+                ClientId = "client1",
+                Scopes = new List<string> { "api1" },
+                IssuedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(1)
+            };
+            var jwt = await tokenService.GenerateJwtAsync(token);
+
+            // Rotate away from the key that signed the token above - it must remain verifiable during the rollover period
+            await keyManagementService.RotateKeyAsync();
+
+            var isValid = await tokenService.ValidateTokenAsync(jwt);
+
+            Assert.True(isValid);
+        }
+
+        [Fact]
+        public async Task ValidateTokenAsync_WhenKeyManagementEnabled_RejectsTokenSignedWithExpiredRemovedKey()
+        {
+            var options = new TrustIdentityOptions
+            {
+                IssuerUri = "https://test.identity",
+                Authentication = new AuthenticationOptions { AccessTokenLifetime = 3600 },
+                KeyManagement = new KeyManagementOptions { Enabled = true, RotationIntervalDays = 90, RolloverPeriodDays = 180 }
+            };
+            var keyManagementService = CreateKeyManagementService(options);
+            var tokenService = new TokenService(_mockConfig.Object, NullLogger<TokenService>.Instance, options, null, keyManagementService);
+
+            var token = new Token
+            {
+                Issuer = options.IssuerUri,
+                Audience = options.IssuerUri,
+                SubjectId = "user1",
+                ClientId = "client1",
+                Scopes = new List<string> { "api1" },
+                IssuedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddHours(1)
+            };
+            var jwt = await tokenService.GenerateJwtAsync(token);
+
+            // Force the signing key past its retention policy and let cleanup remove it
+            var signingKey = await keyManagementService.GetCurrentSigningKeyAsync();
+            signingKey.ExpiresAt = DateTime.UtcNow.AddSeconds(-1);
+            await keyManagementService.RotateKeyAsync();
+
+            var isValid = await tokenService.ValidateTokenAsync(jwt);
+
+            Assert.False(isValid);
         }
     }
 }

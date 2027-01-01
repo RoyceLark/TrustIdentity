@@ -72,8 +72,11 @@ public static class ServiceCollectionExtensions
         // RFC 9101 - JAR
         services.AddScoped<IJwtSecuredAuthorizationService, TrustIdentity.Core.Services.JwtSecuredAuthorizationService>();
 
-        // Automated Key Management
-        services.AddSingleton<IKeyManagementService, TrustIdentity.Core.Services.KeyManagementService>();
+        // Automated Key Management (opt-in, disabled by default so it is never constructed for deployments that don't enable it)
+        if (options.KeyManagement.Enabled)
+        {
+            services.AddSingleton<IKeyManagementService, TrustIdentity.Core.Services.KeyManagementService>();
+        }
 
         // RFC 7591 - Dynamic Client Registration
         services.AddScoped<IDynamicClientRegistrationService, TrustIdentity.Core.Services.DynamicClientRegistrationService>();
