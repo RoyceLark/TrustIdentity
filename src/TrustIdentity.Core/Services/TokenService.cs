@@ -193,7 +193,31 @@ public class TokenService : ITokenService
         try
         {
             var handler = new JwtSecurityTokenHandler();
-            
+
+            if (!handler.CanReadToken(token))
+            {
+                return new TokenValidationResultDetailed
+                {
+                    IsValid = false,
+                    Error = "The token is malformed and could not be parsed.",
+                    ErrorCode = TokenValidationErrorCode.Malformed
+                };
+            }
+
+            var policy = _options.Validation;
+
+            var jwtHeaderAlgorithm = handler.ReadJwtToken(token).Header.Alg;
+            if (string.IsNullOrEmpty(jwtHeaderAlgorithm) ||
+                !policy.AllowedSigningAlgorithms.Contains(jwtHeaderAlgorithm, StringComparer.OrdinalIgnoreCase))
+            {
+                return new TokenValidationResultDetailed
+                {
+                    IsValid = false,
+                    Error = $"The token's signing algorithm '{jwtHeaderAlgorithm}' is not in the configured allow-list.",
+                    ErrorCode = TokenValidationErrorCode.DisallowedAlgorithm
+                };
+            }
+
             SecurityKey key;
             if (_credentialStore != null)
             {
@@ -204,33 +228,58 @@ public class TokenService : ITokenService
                 key = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(_jwtSigningKey!));
             }
 
+            var validIssuers = policy.ValidIssuers.Count > 0 ? policy.ValidIssuers : new List<string> { _issuer };
+
+            // Issued tokens carry the client ID as audience (see CreateAccessTokenAsync/CreateRefreshTokenAsync),
+            // not the issuer URI, so there is no safe default audience to fall back to. Audience validation is
+            // only enforced once the operator explicitly configures the accepted audiences.
+            var validateAudience = policy.ValidAudiences.Count > 0;
+
             var validationParameters = new TokenValidationParameters
             {
                 ValidateIssuer = true,
-                ValidateAudience = true, // ✅ SECURITY ENHANCEMENT: Validate audience to prevent token misuse
+                ValidateAudience = validateAudience,
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
-                ValidIssuer = _issuer,
-                ValidAudience = _issuer, // Accept tokens issued for this server
+                ValidIssuers = validIssuers,
+                ValidAudiences = validateAudience ? policy.ValidAudiences : null,
+                ValidAlgorithms = policy.AllowedSigningAlgorithms,
+                RequireExpirationTime = policy.RequireExpirationTime,
                 IssuerSigningKey = key,
-                ClockSkew = TimeSpan.FromMinutes(5)
+                ClockSkew = TimeSpan.FromSeconds(policy.ClockSkewSeconds)
             };
 
             var principal = handler.ValidateToken(token, validationParameters, out _);
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = true, 
-                Principal = principal 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = true,
+                Principal = principal
             };
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Token validation failed");
-            return new TokenValidationResultDetailed 
-            { 
-                IsValid = false, 
-                Error = ex.Message 
+            return new TokenValidationResultDetailed
+            {
+                IsValid = false,
+                Error = ex.Message,
+                ErrorCode = ClassifyValidationError(ex)
             };
         }
     }
+
+    private static TokenValidationErrorCode ClassifyValidationError(Exception ex) => ex switch
+    {
+        SecurityTokenExpiredException => TokenValidationErrorCode.Expired,
+        SecurityTokenNoExpirationException => TokenValidationErrorCode.Expired,
+        SecurityTokenNotYetValidException => TokenValidationErrorCode.NotYetValid,
+        SecurityTokenInvalidIssuerException => TokenValidationErrorCode.InvalidIssuer,
+        SecurityTokenInvalidAudienceException => TokenValidationErrorCode.InvalidAudience,
+        SecurityTokenInvalidAlgorithmException => TokenValidationErrorCode.DisallowedAlgorithm,
+        SecurityTokenSignatureKeyNotFoundException => TokenValidationErrorCode.InvalidSignature,
+        SecurityTokenInvalidSignatureException => TokenValidationErrorCode.InvalidSignature,
+        SecurityTokenMalformedException => TokenValidationErrorCode.Malformed,
+        ArgumentException => TokenValidationErrorCode.Malformed,
+        _ => TokenValidationErrorCode.Unknown
+    };
 }
